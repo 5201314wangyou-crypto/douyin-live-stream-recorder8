@@ -1,0 +1,124 @@
+
+name: Android Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find source ZIP
+        id: source
+        shell: bash
+        run: |
+          set -e
+
+          mapfile -t ZIP_FILES < <(
+            find . -maxdepth 3 -type f -iname "*.zip" \
+              ! -path "./.git/*"
+          )
+
+          if [ "${#ZIP_FILES[@]}" -eq 0 ]; then
+            echo "错误：没有找到源码 ZIP"
+            exit 1
+          fi
+
+          if [ "${#ZIP_FILES[@]}" -gt 1 ]; then
+            echo "错误：发现多个 ZIP，请只保留一个源码包："
+            printf '%s\n' "${ZIP_FILES[@]}"
+            exit 1
+          fi
+
+          ZIP_FILE="${ZIP_FILES[0]}"
+          echo "发现源码包：$ZIP_FILE"
+          echo "zip_file=$ZIP_FILE" >> "$GITHUB_OUTPUT"
+
+      - name: Extract source
+        shell: bash
+        run: |
+          set -e
+          mkdir -p source
+          unzip -o "${{ steps.source.outputs.zip_file }}" -d source
+          echo "源码解压完成"
+
+      - name: Detect Gradle project
+        id: project
+        shell: bash
+        run: |
+          set -e
+
+          mapfile -t SETTINGS < <(
+            find source -type f \
+              \( -name settings.gradle -o -name settings.gradle.kts \)
+          )
+
+          if [ "${#SETTINGS[@]}" -eq 0 ]; then
+            echo "错误：找不到 Gradle 项目配置"
+            exit 1
+          fi
+
+          if [ "${#SETTINGS[@]}" -gt 1 ]; then
+            echo "错误：发现多个 Gradle 项目，请检查源码目录"
+            printf '%s\n' "${SETTINGS[@]}"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "${SETTINGS[0]}")
+          echo "Gradle 项目目录：$PROJECT_DIR"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Setup JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare Gradle
+        working-directory: ${{ steps.project.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -e
+
+          find . -name gradle.properties -type f \
+            -exec sed -i \
+            '/^org\.gradle\.java\.home=/d' {} +
+
+          if [ ! -f gradlew ]; then
+            echo "错误：项目没有 Gradle Wrapper"
+            exit 1
+          fi
+
+          chmod +x gradlew
+
+      - name: Build APK
+        working-directory: ${{ steps.project.outputs.project_dir }}
+        run: |
+          ./gradlew assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android-Debug-APK
+          path: ${{ steps.project.outputs.project_dir }}/**/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+
+      - name: Upload extracted source
+        uses: actions/upload-artifact@v4
+        with:
+          name: Extracted-Source
+          path: source/
